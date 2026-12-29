@@ -1,0 +1,8 @@
+# Netlify: serves the game page and one small function that swaps room codes.
+[build]
+  command = "mkdir -p public && cp index.html game.js public/"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"

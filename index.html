@@ -30,7 +30,7 @@
   input::placeholder { color:#66709a; }
   button { font:inherit; cursor:pointer; border:0; border-radius:12px; padding:13px 16px; font-weight:700; font-size:15px;
     color:#fff; transition:transform .12s ease, filter .12s ease; }
-  button:hover { filter:brightness(1.12); } button:active { transform:scale(.97); }
+  button:hover { filter:brightness(1.12); } button:disabled { opacity:.6; cursor:default; } button:active { transform:scale(.97); }
   .primary { background:linear-gradient(135deg,var(--coral),#ff9457); box-shadow:0 8px 24px rgba(255,107,74,.35); }
   .ghost { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.1); }
   .mint { background:linear-gradient(135deg,#1fbf96,var(--mint)); color:#062a22; }
@@ -188,6 +188,7 @@
   </div>
 </div>
 
+<script src="game.js"></script>
 <script>
 (() => {
 'use strict';
@@ -422,6 +423,13 @@ function crowdPoint(m) {
 }
 
 // ---------- network ----------
+// 'ws'  : a game server runs the match (node server.js).
+// 'p2p' : no game server. The host's browser runs the match and the guest connects to it directly;
+//         a small function only swaps the connection details by room code.
+let mode = null, engine = null, hostConn = null, p2p = null, engTimer = 0;
+const forceP2P = new URLSearchParams(location.search).has('p2p');
+const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
+
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
   ws.onmessage = e => onMsg(JSON.parse(e.data));
@@ -432,8 +440,123 @@ function connect() {
   };
   ws.onopen = () => { if ($('err').textContent.startsWith('Connection')) $('err').textContent = ''; };
 }
-const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+function send(o) {
+  if (mode === 'ws') { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  else if (p2p && p2p.role === 'guest') {
+    const ch = o.t === 'p' && p2p.u && p2p.u.readyState === 'open' ? p2p.u : p2p.r;
+    if (ch && ch.readyState === 'open') ch.send(JSON.stringify(o));
+  } else if (engine && hostConn) engine.onMessage(hostConn, o);
+}
 setInterval(() => send({ t: 'pg', c: performance.now() }), 1500);
+
+function startEngine() {
+  if (engine) return;
+  engine = RallyGame();
+  hostConn = { room: null, side: -1, send: o => onMsg(o.t === 's' ? o : JSON.parse(JSON.stringify(o))) };
+  let prev = performance.now();
+  engTimer = setInterval(() => { const n = performance.now(); engine.step((n - prev) / 1000); prev = n; }, 1000 / 60);
+}
+function stopEngine() { clearInterval(engTimer); engine = null; hostConn = null; }
+async function api(method, qs, body) {
+  const r = await fetch('/api/room' + qs, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+  let j = {}; try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error(j.error || 'The room service is not responding');
+  return j;
+}
+const iceDone = pc => new Promise(res => {
+  if (pc.iceGatheringState === 'complete') return res();
+  const t = setTimeout(res, 3000);
+  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+});
+function p2pClose() {
+  const h = p2p; p2p = null;
+  if (h) {
+    clearInterval(h.poll);
+    if (h.role === 'host' && h.code) api('DELETE', `?code=${h.code}&key=${h.key}`).catch(() => {});
+    try { if (h.pc) h.pc.close(); } catch {}
+  }
+  stopEngine();
+}
+function busy(id, text) { const b = $(id), old = b.textContent; b.textContent = text; b.disabled = true; return () => { b.textContent = old; b.disabled = false; }; }
+
+// host: publish a connection offer under the room code and wait for a guest's answer
+async function hostOffer() {
+  const h = p2p;
+  try { if (h.pc) h.pc.close(); } catch {}
+  const pc = h.pc = new RTCPeerConnection(ICE);
+  const r = pc.createDataChannel('r'), u = pc.createDataChannel('u', { ordered: false, maxRetransmits: 0 });
+  const g = { room: null, side: -1, send: o => { const ch = o.t === 's' && u.readyState === 'open' ? u : r; if (ch.readyState === 'open') ch.send(JSON.stringify(o)); } };
+  let gone = false, dcTimer = 0;
+  const drop = () => { // guest left: free the seat and publish a fresh offer for the next friend
+    if (gone || p2p !== h || h.pc !== pc) return;
+    gone = true; if (engine) engine.leave(g); hostOffer().catch(() => {});
+  };
+  r.onmessage = u.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (!engine || p2p !== h) return;
+    engine.onMessage(g, m);
+    if (m.t === 'leave') drop();
+  };
+  r.onclose = drop;
+  pc.onconnectionstatechange = () => {
+    clearTimeout(dcTimer);
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') drop();
+    else if (pc.connectionState === 'disconnected') dcTimer = setTimeout(() => { if (pc.connectionState !== 'connected') drop(); }, 6000);
+  };
+  await pc.setLocalDescription(await pc.createOffer()); await iceDone(pc);
+  const res = await api('POST', '', { offer: pc.localDescription.sdp, code: h.code, key: h.key });
+  h.code = res.code; h.key = res.key;
+  clearInterval(h.poll);
+  h.poll = setInterval(async () => {
+    if (p2p !== h || h.pc !== pc || pc.remoteDescription) return;
+    try {
+      const a = await api('GET', `?code=${h.code}&key=${h.key}`);
+      if (a.answer && !pc.remoteDescription && pc.signalingState === 'have-local-offer') await pc.setRemoteDescription({ type: 'answer', sdp: a.answer });
+    } catch {}
+  }, 1500);
+}
+async function hostCreate(name) {
+  const done = busy('create', 'Creating room…');
+  p2pClose();
+  const h = p2p = { role: 'host', code: null, key: null, pc: null, poll: 0 };
+  try {
+    startEngine();
+    await hostOffer();
+    if (p2p === h) engine.onMessage(hostConn, { t: 'create', name, code: h.code });
+  } catch (e) { if (p2p === h) { p2pClose(); $('err').textContent = e.message || 'Could not create a room'; } }
+  done();
+}
+async function guestJoin(code, name) {
+  const done = busy('join', '…');
+  p2pClose();
+  const gst = p2p = { role: 'guest', pc: null, r: null, u: null };
+  try {
+    const { offer } = await api('GET', '?code=' + code);
+    const pc = gst.pc = new RTCPeerConnection(ICE);
+    const opened = new Promise((res, rej) => {
+      pc.ondatachannel = e => {
+        const ch = e.channel;
+        ch.onmessage = ev => { if (p2p === gst) onMsg(JSON.parse(ev.data)); };
+        if (ch.label === 'u') { gst.u = ch; return; }
+        gst.r = ch; ch.onopen = res; ch.onclose = () => guestLost(gst);
+        if (ch.readyState === 'open') res();
+      };
+      setTimeout(() => rej(new Error("Couldn't reach your friend's device — one of the networks is blocking direct connections")), 20000);
+    });
+    await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+    await pc.setLocalDescription(await pc.createAnswer()); await iceDone(pc);
+    await api('PUT', '?code=' + code, { answer: pc.localDescription.sdp });
+    $('err').textContent = 'Connecting to your friend…';
+    await opened;
+    if (p2p === gst) { $('err').textContent = ''; send({ t: 'join', code, name }); }
+  } catch (e) { if (p2p === gst) { p2pClose(); $('err').textContent = e.message || 'Could not join'; } }
+  done();
+}
+function guestLost(gst) {
+  if (p2p !== gst) return;
+  p2pClose(); me = -1; room = null; snap = null; lastPhase = ''; bubbles.length = 0;
+  $('err').textContent = 'The host left or the connection dropped'; ui();
+}
 
 function onMsg(m) {
   switch (m.t) {
@@ -444,7 +567,7 @@ function onMsg(m) {
       const old = room; room = m;
       if (old && me >= 0) for (const i of [0, 1]) if (m.score[i] > old.score[i]) bump(i === me ? 's0' : 's1');
       if (m.phase !== lastPhase) {
-        if (m.phase === 'serve') { trail.length = 0; lastHit = -1; rallyN = 0; trailCol = STROKES[0].c; }
+        if (m.phase === 'serve') { trail.length = 0; lastHit = -1; rallyN = 0; trailCol = STROKES[0].c; $('rally').classList.remove('on'); }
         if (m.phase === 'over') matchOver();
         lastPhase = m.phase;
       }
@@ -500,6 +623,7 @@ const isLocal = /^(localhost|127\.|\[::1\])/.test(location.hostname);
 const isPrivate = isLocal || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
 function shareURL() {
   let base = location.origin;
+  if (mode === 'p2p') return base + '/?room=' + room.code + (forceP2P ? '&p2p=1' : '');
   if (lan.public) base = lan.public;
   else if (isLocal && lan.ips[0]) base = 'http://' + lan.ips[0] + ':' + lan.port;
   return base + '/?room=' + room.code;
@@ -558,19 +682,21 @@ function myName() {
   return n;
 }
 $('name').addEventListener('input', () => { $('name').classList.remove('bad'); $('err').textContent = ''; });
-$('create').onclick = () => { wake(); const n = myName(); if (n) send({ t: 'create', name: n }); };
-$('solo').onclick = () => { wake(); const n = myName(); if (n) send({ t: 'solo', name: n }); };
+const ready = () => mode || ($('err').textContent = 'Still connecting — try again in a second', false);
+$('create').onclick = () => { wake(); const n = myName(); if (!n || !ready()) return; if (mode === 'p2p') hostCreate(n); else send({ t: 'create', name: n }); };
+$('solo').onclick = () => { wake(); const n = myName(); if (!n || !ready()) return; if (mode === 'p2p') { p2pClose(); p2p = { role: 'solo' }; startEngine(); } send({ t: 'solo', name: n }); };
 function join() {
   wake();
   const n = myName(); if (!n) return;
   const code = $('code').value.trim().toUpperCase();
   if (code.length !== 4) { $('err').textContent = 'Enter the 4-letter room code'; return; }
-  send({ t: 'join', code, name: n });
+  if (!ready()) return;
+  if (mode === 'p2p') guestJoin(code, n); else send({ t: 'join', code, name: n });
 }
 $('join').onclick = join;
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
 $('code').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
-function leaveRoom() { send({ t: 'leave' }); me = -1; room = null; snap = null; lastPhase = ''; bubbles.length = 0; ui(); }
+function leaveRoom() { send({ t: 'leave' }); if (mode === 'p2p') p2pClose(); me = -1; room = null; snap = null; lastPhase = ''; bubbles.length = 0; ui(); }
 $('leave').onclick = $('waitLeave').onclick = $('overLeave').onclick = leaveRoom;
 $('rematch').onclick = () => send({ t: 'rematch' });
 $('mute').onclick = () => { muted = !muted; $('mute').textContent = muted ? 'Sound off' : 'Sound on'; setAmbient(); };
@@ -804,13 +930,14 @@ let lan = { ips: [], port: location.port || 80 };
 try { $('name').value = localStorage.getItem('rally-name') || ''; } catch {}
 const preset = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
 if (preset) { $('code').value = preset; $('lanTip').textContent = 'Room ' + preset + ' is ready — type your name and press Join.'; }
-fetch('/info').then(r => r.json()).then(i => {
-  lan = i;
+fetch('/info').then(r => { if (!r.ok) throw 0; return r.json(); }).then(i => {
+  if (forceP2P) throw 0;
+  lan = i; mode = 'ws'; connect();
   if (preset) return;
   if (i.public) $('lanTip').textContent = 'Friends anywhere can open  ' + i.public;
   else if (isPrivate && i.ips[0]) $('lanTip').textContent = 'Friends on the same Wi-Fi open  http://' + i.ips[0] + ':' + i.port;
-}).catch(() => {});
-resize(); demoLaunch(1); connect(); ui();
+}).catch(() => { mode = 'p2p'; }); // no game server here (e.g. Netlify): players connect to each other directly
+resize(); demoLaunch(1); ui();
 requestAnimationFrame(frame);
 })();
 </script>
