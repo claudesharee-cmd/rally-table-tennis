@@ -1,0 +1,9 @@
+# Render blueprint: one free web service running the game server.
+services:
+  - type: web
+    name: rally-table-tennis
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /info
