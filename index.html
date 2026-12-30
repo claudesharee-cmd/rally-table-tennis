@@ -114,7 +114,7 @@
   </div>
   <div id="rally"></div>
   <div class="corner l"><button id="leave">← Leave</button></div>
-  <div class="corner r"><button id="helpBtn">Controls</button><button id="mute">Sound on</button></div>
+  <div class="corner r"><button id="fsBtn">Full screen</button><button id="helpBtn">Controls</button><button id="mute">Sound on</button></div>
   <div id="toast"></div>
   <div id="hint"></div>
 </div>
@@ -182,6 +182,7 @@
       <div style="line-height:1.7"><b>Swing</b>decides the shot, as the ball arrives:<br>push forward — topspin · push hard on a high ball — smash<br>pull back — chop · swipe sideways — curving snake<br>hold still — steady drive</div>
       <div><b>W S</b>or<b style="margin-left:6px">↑ ↓</b>swing forward / back on the keyboard</div>
       <div><b>Space</b>or click: serve</div>
+      <div><b>F</b>full screen — keeps the cursor inside the game · <b>Esc</b> leaves it</div>
       <div style="color:var(--dim);font-size:12px;line-height:1.5;margin-top:6px">Right half of the table is your forehand (a touch faster), left half is your backhand (a touch more accurate). The way you swing sideways also aims the ball. The racket tilts to show your swing; the ring on the table shows where the ball is heading.</div>
     </div>
     <button class="primary" id="helpClose" style="width:100%;margin-top:16px">Got it</button>
@@ -729,14 +730,44 @@ $('helpClose').onclick = () => help(false);
 
 // ---------- input ----------
 function serveNow() { if (inGame() && room.phase === 'serve' && room.server === me) send({ t: 'serve' }); }
-function track(e) { pointer.x = e.clientX; pointer.y = e.clientY; pointer.touch = e.pointerType === 'touch'; pointer.seen = true; useKeys = false; }
+// full screen: the cursor is captured so it cannot leave the game; Esc releases it and leaves full screen
+const locked = () => document.pointerLockElement === cv;
+const isFS = () => !!document.fullscreenElement;
+let keepFS = false; // true when the game itself frees the cursor (menus, end of match) and full screen should stay
+function grab() { if (!pointer.touch && cv.requestPointerLock) { try { const p = cv.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch {} } }
+function enterFS() {
+  const el = document.documentElement;
+  try { const p = el.requestFullscreen ? el.requestFullscreen() : null; if (p && p.catch) p.catch(() => {}); } catch {}
+  if (inGame()) grab();
+}
+function leaveFS() { keepFS = false; if (locked()) document.exitPointerLock(); if (isFS()) document.exitFullscreen().catch(() => {}); }
+$('fsBtn').onclick = () => { wake(); isFS() ? leaveFS() : enterFS(); };
+document.addEventListener('fullscreenchange', () => {
+  $('fsBtn').textContent = isFS() ? 'Exit full screen' : 'Full screen';
+  if (!isFS() && locked()) document.exitPointerLock();
+});
+document.addEventListener('pointerlockchange', () => {
+  if (!locked() && isFS() && !keepFS) document.exitFullscreen().catch(() => {}); // Esc: one press leaves both
+  keepFS = false;
+});
+setInterval(() => { // free the cursor whenever there is something to click
+  const menus = !inGame() || room.phase === 'over' || room.phase === 'waiting' || !$('help').classList.contains('hidden');
+  if (locked() && menus) { keepFS = true; document.exitPointerLock(); }
+}, 250);
+function track(e) {
+  if (locked()) { // captured cursor reports movement only: keep a virtual pointer that stops at the screen edges
+    pointer.x = clamp(pointer.x + e.movementX, 0, innerWidth); pointer.y = clamp(pointer.y + e.movementY, 0, innerHeight);
+    pointer.touch = false; pointer.seen = true; useKeys = false; return;
+  }
+  pointer.x = e.clientX; pointer.y = e.clientY; pointer.touch = e.pointerType === 'touch'; pointer.seen = true; useKeys = false; }
 addEventListener('pointermove', track);
-cv.addEventListener('pointerdown', e => { wake(); track(e); if (!pointer.touch) serveNow(); });
+cv.addEventListener('pointerdown', e => { wake(); if (!locked()) track(e); if (isFS() && !locked() && inGame()) grab(); if (!pointer.touch) serveNow(); });
 cv.addEventListener('pointerup', e => { if (e.pointerType === 'touch') serveNow(); });
 const KEYMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down' };
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.code === 'Escape') help(false);
+  if (e.code === 'KeyF' && !e.repeat) { isFS() ? leaveFS() : enterFS(); return; }
   if (!inGame()) return;
   if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = 1; useKeys = true; e.preventDefault(); }
   else if (e.code === 'Space') { e.preventDefault(); wake(); serveNow(); }
