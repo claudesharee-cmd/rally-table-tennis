@@ -138,11 +138,19 @@
 
     function hit(room, s, serving) {
       const p = room.players[s], b = room.ball, d = s ? -1 : 1;
-      const kind = serving && p.k === 4 ? 0 : p.k;              // no smash serves
+      // the shot comes from how the paddle is moving at contact: push forward = topspin, hard push on a high
+      // ball = smash, pull back = chop, swipe sideways = curving snake, held still = plain drive
+      const fwd = p.vy * d, side = Math.abs(p.vx);
+      let kind = 0;
+      if (p.bot) kind = serving && p.k === 4 ? 0 : p.k;
+      else if (fwd < -0.9) kind = 2;
+      else if (side > 2.4 && side > fwd * 1.2) kind = 3;
+      else if (!serving && fwd > 3.4 && b.z > 0.25) kind = 4;
+      else if (fwd > 1.3) kind = 1;
       const st = STROKES[kind] || STROKES[0];
       const fh = p.x * d >= 0;                                   // paddle on the player's right = forehand
       const sw = clamp(p.vy * d * 0.15, 0, 1);                   // forward swing adds a little pace
-      const tx = clamp(b.x * 0.25 + (b.x - p.x) * 1.6 * (fh ? 1 : 0.8) + p.vx * 0.1, -0.8, 0.8);
+      const tx = clamp(b.x * 0.2 + (b.x - p.x) * 0.7 * (fh ? 1 : 0.8) + clamp(p.vx, -5, 5) * 0.14, -0.66, 0.66); // swing direction aims the ball
       const ty = d * clamp(st.depth + 0.08 * sw + rand(-0.05, 0.05), 0.25, 0.97) * L / 2;
       const speed = st.sp * (fh ? 1.06 : 1) * (1 + 0.2 * sw);
       const ax = st.ax ? st.ax * (Math.abs(p.vx) > 0.3 ? Math.sign(p.vx) : (Math.random() < 0.5 ? -1 : 1)) : 0;
@@ -153,7 +161,7 @@
       for (let i = 0; i < 14; i++) {
         vz = (R - b.z + 0.5 * g * T * T) / T;
         const tn = T * fn, zn = b.z + vz * tn - 0.5 * g * tn * tn;
-        if (kind === 4 || fn <= 0 || zn > NET + 0.05) break;      // every stroke but the smash is lifted over the net
+        if ((kind === 4 && i >= 4) || fn <= 0 || zn > NET + 0.05) break; // lifted over the net (a smash only slightly)
         T *= 1.09;
       }
       b.vx = dx / T - 0.5 * ax * T; b.vy = dy / T; b.vz = vz;

@@ -117,7 +117,6 @@
   <div class="corner r"><button id="helpBtn">Controls</button><button id="mute">Sound on</button></div>
   <div id="toast"></div>
   <div id="hint"></div>
-  <div id="strokes"></div>
 </div>
 
 <div id="lobby" class="overlay">
@@ -174,15 +173,16 @@
     <h2>Controls</h2>
     <h3>Paddle style</h3>
     <div class="stack">
-      <button class="opt" data-ctl="easy">Easy — steer left and right<small>The paddle steps forward and back for you. Hit the ball off-centre to angle it.</small></button>
-      <button class="opt" data-ctl="full">Full — move the paddle anywhere<small>You also control depth. Swing forward as you hit for extra pace.</small></button>
+      <button class="opt" data-ctl="easy">Easy — steer left and right<small>The paddle steps forward and back for you. Flick the mouse to swing.</small></button>
+      <button class="opt" data-ctl="full">Full — move the paddle anywhere<small>You also control depth, so your swing is the real paddle movement.</small></button>
     </div>
     <h3>Keys</h3>
     <div class="keys">
       <div><b>Mouse</b>or<b style="margin-left:6px">← →</b><b>A D</b>move the paddle</div>
-      <div><b>1–6</b>or mouse wheel: pick a stroke</div>
+      <div style="line-height:1.7"><b>Swing</b>decides the shot, as the ball arrives:<br>push forward — topspin · push hard on a high ball — smash<br>pull back — chop · swipe sideways — curving snake<br>hold still — steady drive</div>
+      <div><b>W S</b>or<b style="margin-left:6px">↑ ↓</b>swing forward / back on the keyboard</div>
       <div><b>Space</b>or click: serve</div>
-      <div style="color:var(--dim);font-size:12px;line-height:1.5;margin-top:6px">Right half of the table is your forehand (a touch faster), left half is your backhand (a touch more accurate). The ring on the table shows where the ball is heading.</div>
+      <div style="color:var(--dim);font-size:12px;line-height:1.5;margin-top:6px">Right half of the table is your forehand (a touch faster), left half is your backhand (a touch more accurate). The way you swing sideways also aims the ball. The racket tilts to show your swing; the ring on the table shows where the ball is heading.</div>
     </div>
     <button class="primary" id="helpClose" style="width:100%;margin-top:16px">Got it</button>
   </div>
@@ -294,8 +294,8 @@ try { ctl = localStorage.getItem('rally-ctl') === 'full' ? 'full' : 'easy'; } ca
 const keys = { left: 0, right: 0, up: 0, down: 0 };
 const pointer = { x: 0, y: 0, touch: false, seen: false };
 const HOME = -L / 2 - .15;
-const pad = { x: .25, y: HOME, z: .15, vx: 0, vy: 0 };
-const opp = { x: 0, y: -HOME, z: .15, tx: 0, ty: -HOME, vx: 0 };
+const pad = { x: .25, y: HOME, z: .15, vx: 0, vy: 0, ay: HOME, py: null };
+const opp = { x: 0, y: -HOME, z: .15, tx: 0, ty: -HOME, vx: 0, vy: 0 };
 const particles = [], ripples = [], trail = [], floats = [], bubbles = [];
 const excite = [0, 0, 0]; // my fans, their fans, neutrals
 let shake = 0;
@@ -569,7 +569,7 @@ function guestLost(gst) {
 
 function onMsg(m) {
   switch (m.t) {
-    case 'joined': me = m.side; snap = null; trail.length = 0; $('err').textContent = ''; send({ t: 'k', k: stroke }); break;
+    case 'joined': me = m.side; snap = null; trail.length = 0; $('err').textContent = ''; break;
     case 'err': $('err').textContent = m.m; break;
     case 'pg': { const r = (performance.now() - m.c) / 1000; rtt = rtt ? rtt * .7 + r * .3 : r; break; }
     case 'room': {
@@ -678,7 +678,7 @@ function ui() {
   for (const ch of room.hist.slice(-26)) { const i = document.createElement('i'); if (+ch !== me) i.className = 'op'; h.appendChild(i); }
   let hint = '';
   if (room.phase === 'serve') hint = room.server === me ? (pointer.touch ? 'Your serve — tap the table' : 'Your serve — click or press Space') : oppName() + ' is serving…';
-  else if (room.phase === 'play' && room.score[0] + room.score[1] === 0) hint = pointer.touch ? 'Slide to steer · tap a stroke below' : 'Steer with the mouse or ← → · keys 1–6 change your stroke';
+  else if (room.phase === 'play' && room.score[0] + room.score[1] === 0) hint = pointer.touch ? 'Slide to steer · flick forward for topspin, back to chop, sideways to curve' : 'Swing as you hit: push forward for topspin · pull back to chop · swipe sideways to curve';
   $('hint').textContent = hint;
   if (room.phase === 'waiting') { $('bigCode').textContent = room.code; $('shareLink').textContent = shareURL(); }
   if (room.phase === 'over') { $('overTitle').textContent = room.winner === me ? 'You win! 🏆' : (room.names[room.winner] || 'Opponent') + ' wins'; scorecard(); }
@@ -716,18 +716,7 @@ $('copy').onclick = async () => {
   setTimeout(() => (b.textContent = 'Copy link'), 1600);
 };
 
-// strokes bar + controls card
-function setStroke(k) {
-  stroke = (k + STROKES.length) % STROKES.length;
-  send({ t: 'k', k: stroke });
-  [...$('strokes').children].forEach((b, i) => b.classList.toggle('on', i === stroke));
-}
-STROKES.forEach((s, i) => {
-  const b = document.createElement('button'); b.style.setProperty('--sc', `rgb(${s.c})`);
-  b.textContent = s.n; const sm = document.createElement('small'); sm.textContent = (i + 1) + ' · ' + s.d; b.appendChild(sm);
-  b.onclick = () => { wake(); setStroke(i); }; $('strokes').appendChild(b);
-});
-setStroke(0);
+// controls card
 function setCtl(c) {
   ctl = c; try { localStorage.setItem('rally-ctl', c); } catch {}
   document.querySelectorAll('.opt').forEach(b => b.classList.toggle('on', b.dataset.ctl === c));
@@ -744,7 +733,6 @@ function track(e) { pointer.x = e.clientX; pointer.y = e.clientY; pointer.touch 
 addEventListener('pointermove', track);
 cv.addEventListener('pointerdown', e => { wake(); track(e); if (!pointer.touch) serveNow(); });
 cv.addEventListener('pointerup', e => { if (e.pointerType === 'touch') serveNow(); });
-cv.addEventListener('wheel', e => { if (inGame()) { e.preventDefault(); setStroke(stroke + (e.deltaY > 0 ? 1 : -1)); } }, { passive: false });
 const KEYMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down' };
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
@@ -752,7 +740,6 @@ addEventListener('keydown', e => {
   if (!inGame()) return;
   if (KEYMAP[e.code]) { keys[KEYMAP[e.code]] = 1; useKeys = true; e.preventDefault(); }
   else if (e.code === 'Space') { e.preventDefault(); wake(); serveNow(); }
-  else if (/^(Digit|Numpad)[1-6]$/.test(e.code)) setStroke(+e.code.slice(-1) - 1);
 });
 addEventListener('keyup', e => { if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = 0; });
 addEventListener('blur', () => { keys.left = keys.right = keys.up = keys.down = 0; });
@@ -811,40 +798,58 @@ function demoStep(dt) {
   if (b[2] < R && b[5] < 0) { b[2] = R; b[5] *= -.86; fxBounce(b[0], b[1], true); }
   if (b[1] * demo.dir > 1.5) { b[2] = Math.max(b[2], .12); const pw = rand(.2, .8); fxHit(b[0], b[1], b[2], pw, demo.dir < 0, true); demoLaunch(-demo.dir); }
   const k = 1 - Math.exp(-dt * 9);
-  pad.x += ((demo.dir < 0 ? b[0] : .2) - pad.x) * k; pad.y = HOME; pad.vx = 0;
+  pad.x += ((demo.dir < 0 ? b[0] : .2) - pad.x) * k; pad.y = pad.ay = HOME; pad.vx = pad.vy = 0; pad.py = null;
   opp.x += ((demo.dir > 0 ? b[0] : -.2) - opp.x) * k; opp.y = -HOME;
   return { x: b[0], y: b[1], z: b[2] };
 }
 
 function updatePad(dt) {
-  const kx = keys.right - keys.left, ky = keys.up - keys.down;
-  let nx = pad.x, ny = pad.y;
-  if (ctl === 'easy') { // depth is automatic: step to where the ball can best be met
-    const ty = contact ? clamp(contact.y, -L / 2 - .5, -.25) : HOME;
-    ny = pad.y + (ty - pad.y) * (1 - Math.exp(-dt * 11));
+  if (dt <= 0) return;
+  const kx = keys.right - keys.left, ky = keys.up - keys.down, easy = ctl === 'easy';
+  let nx = pad.x, ny = pad.y, swing = null; // swing: forward speed that is not real paddle travel (easy mode, keyboard)
+  if (easy) { // depth is automatic: glide to where the ball can best be met
+    const ty = contact ? clamp(contact.y, -L / 2 - .5, -.3) : HOME;
+    pad.ay += clamp((ty - pad.ay) * (1 - Math.exp(-dt * 8)), -2.4 * dt, 2.4 * dt);
+    ny = pad.ay;
   }
-  if (useKeys) { nx = pad.x + kx * 2.9 * dt; if (ctl === 'full') ny = pad.y + ky * 2.6 * dt; }
-  else if (pointer.seen) {
-    if (ctl === 'easy') nx = (pointer.x - cx) / P(0, ny, .15).s;
-    else { const t = unproject(pointer.x, pointer.y - (pointer.touch ? 70 : 0), .15); nx = t.x; ny = t.y; }
+  if (useKeys) {
+    nx = pad.x + kx * 2.4 * dt;
+    if (easy) swing = ky * 2.6; else ny = pad.y + ky * 2.4 * dt;
+    pad.py = null;
+  } else if (pointer.seen) {
+    const py = pointer.y - (pointer.touch ? 70 : 0);
+    if (easy) {
+      const sc = P(0, ny, .15).s;
+      nx = (pointer.x - cx) / sc;
+      swing = pad.py === null ? 0 : clamp((pad.py - py) / sc / dt * 1.5, -8, 8); // flicking up the screen is a forward swing
+    } else { const t = unproject(pointer.x, py, .15); nx = t.x; ny = t.y; }
+    pad.py = py;
   }
   nx = clamp(nx, -1.15, 1.15); ny = clamp(ny, -L / 2 - .55, -.12);
-  if (dt > 0) { pad.vx += ((nx - pad.x) / dt - pad.vx) * .4; pad.vy += ((ny - pad.y) / dt - pad.vy) * .4; }
-  pad.x = nx; pad.y = ny;
+  // follow the target smoothly with a top speed, so jitter or a sudden jump never throws the paddle
+  const k = 1 - Math.exp(-dt * 34), cap = 7.5 * dt;
+  const ox = pad.x, oy = pad.y;
+  pad.x += clamp((nx - pad.x) * k, -cap, cap);
+  pad.y += easy ? ny - pad.y : clamp((ny - pad.y) * k, -cap, cap);
+  const f = 1 - Math.exp(-dt * 16); // swing speed is averaged over ~60 ms, so one twitchy frame cannot change the shot
+  pad.vx += ((pad.x - ox) / dt - pad.vx) * f;
+  pad.vy += ((swing === null ? (pad.y - oy) / dt : swing) - pad.vy) * f;
   const r = v => Math.round(v * 1000) / 1000;
-  send({ t: 'p', x: r(pad.x), y: r(pad.y), vx: r(pad.vx), vy: ctl === 'easy' ? 0 : r(pad.vy) });
+  send({ t: 'p', x: r(pad.x), y: r(pad.y), vx: r(pad.vx), vy: r(pad.vy) });
 }
 
 // ---------- drawing ----------
-function drawPaddle(p, fh, cols, alpha, vx) {
+function drawPaddle(p, fh, cols, alpha, vx, vy) {
   const q = P(p.x, p.y, p.z), r = q.s * .074;
   const col = fh ? cols : ['#5a6080', '#171a28']; // backhand shows the dark rubber
-  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(q.x, q.y); ctx.rotate((fh ? .38 : -.38) + clamp(vx * .05, -.35, .35));
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(q.x, q.y); ctx.rotate((fh ? .38 : -.38) + clamp(vx * .09, -.6, .6));
+  const sy = vy > 0 ? 1 - clamp(vy * .1, 0, .5) : 1 + clamp(-vy * .05, 0, .14); // forward swing closes the face, pulling back opens it
+  ctx.translate(0, -clamp(vy, -3, 5) * r * .09);
   ctx.fillStyle = '#c9a070';
   ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(-r * .2, r * .8, r * .4, r * 1.05, r * .14); else ctx.rect(-r * .2, r * .8, r * .4, r * 1.05); ctx.fill();
   const g = ctx.createRadialGradient(-r * .3, -r * .4, r * .1, 0, 0, r * 1.1);
   g.addColorStop(0, col[0]); g.addColorStop(1, col[1]);
-  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, r, r * 1.08, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, r, r * 1.08 * sy, 0, 0, 7); ctx.fill();
   ctx.lineWidth = Math.max(1, r * .07); ctx.strokeStyle = fh ? 'rgba(255,255,255,.4)' : cols[0]; ctx.stroke();
   ctx.restore();
 }
@@ -883,9 +888,9 @@ function frame(now) {
     ball = ballNow(now);
     contact = predict();
     updatePad(dt);
-    const k = 1 - Math.exp(-dt * 32), ox = opp.x;
+    const k = 1 - Math.exp(-dt * 32), ox = opp.x, oy = opp.y;
     opp.x += (opp.tx - opp.x) * k; opp.y += (opp.ty - opp.y) * k;
-    if (dt > 0) opp.vx += ((opp.x - ox) / dt - opp.vx) * .3;
+    if (dt > 0) { opp.vx += ((opp.x - ox) / dt - opp.vx) * .3; opp.vy += ((oy - opp.y) / dt - opp.vy) * .3; }
   } else { contact = null; ball = demoStep(dt); }
 
   const kz = 1 - Math.exp(-dt * 14);
@@ -909,10 +914,10 @@ function frame(now) {
   }
   if (live) drawGuide(t);
 
-  drawPaddle(opp, -opp.x >= 0, ['#7ff5d6', '#14a583'], 1, -opp.vx);
+  drawPaddle(opp, -opp.x >= 0, ['#7ff5d6', '#14a583'], 1, -opp.vx, opp.vy);
   if (ball) { drawShadow(ball); if (ball.y > 0) drawBall(ball); }
   ctx.drawImage(netCv, 0, 0, vw, vh);
-  drawPaddle(pad, pad.x >= 0, ['#ff9b80', '#e2452a'], .84, pad.vx);
+  drawPaddle(pad, pad.x >= 0, ['#ff9b80', '#e2452a'], .84, pad.vx, pad.vy);
   if (ball && ball.y <= 0) drawBall(ball);
 
   for (let i = particles.length - 1; i >= 0; i--) {
