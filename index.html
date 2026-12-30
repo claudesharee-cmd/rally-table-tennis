@@ -188,6 +188,7 @@
   </div>
 </div>
 
+<script src="peerjs.min.js"></script>
 <script src="game.js"></script>
 <script>
 (() => {
@@ -425,7 +426,7 @@ function crowdPoint(m) {
 // ---------- network ----------
 // 'ws'  : a game server runs the match (node server.js).
 // 'p2p' : no game server. The host's browser runs the match and the guest connects to it directly;
-//         a small function only swaps the connection details by room code.
+//         a free matching service (PeerJS) only introduces the two browsers by room code.
 let mode = null, engine = null, hostConn = null, p2p = null, engTimer = 0;
 const forceP2P = new URLSearchParams(location.search).has('p2p');
 const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
@@ -443,8 +444,8 @@ function connect() {
 function send(o) {
   if (mode === 'ws') { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
   else if (p2p && p2p.role === 'guest') {
-    const ch = o.t === 'p' && p2p.u && p2p.u.readyState === 'open' ? p2p.u : p2p.r;
-    if (ch && ch.readyState === 'open') ch.send(JSON.stringify(o));
+    const ch = o.t === 'p' && p2p.u && p2p.u.open ? p2p.u : p2p.r;
+    if (ch && ch.open) ch.send(JSON.stringify(o));
   } else if (engine && hostConn) engine.onMessage(hostConn, o);
 }
 setInterval(() => send({ t: 'pg', c: performance.now() }), 1500);
@@ -457,105 +458,113 @@ function startEngine() {
   engTimer = setInterval(() => { const n = performance.now(); engine.step((n - prev) / 1000); prev = n; }, 1000 / 60);
 }
 function stopEngine() { clearInterval(engTimer); engine = null; hostConn = null; }
-async function api(method, qs, body) {
-  const r = await fetch('/api/room' + qs, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
-  let j = {}; try { j = await r.json(); } catch {}
-  if (!r.ok) throw new Error(j.error || 'The room service is not responding');
-  return j;
+const PID = c => 'rally-tt-room-' + c;
+const newCode = () => Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join('');
+// open a line to the free matching service (PeerJS); it only introduces the two browsers to each other
+function openPeer(id) {
+  return new Promise((res, rej) => {
+    if (typeof Peer === 'undefined') return rej(new Error('The game did not load fully — refresh the page'));
+    const peer = id ? new Peer(id, { config: ICE }) : new Peer({ config: ICE });
+    let settled = false;
+    const t = setTimeout(() => { if (!settled) { settled = true; peer.destroy(); rej(new Error('The room service is not responding — try again')); } }, 12000);
+    peer.on('open', () => { if (!settled) { settled = true; clearTimeout(t); res(peer); } });
+    peer.on('error', e => { if (!settled) { settled = true; clearTimeout(t); peer.destroy(); rej(e); } });
+  });
 }
-const iceDone = pc => new Promise(res => {
-  if (pc.iceGatheringState === 'complete') return res();
-  const t = setTimeout(res, 3000);
-  pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
-});
 function p2pClose() {
   const h = p2p; p2p = null;
-  if (h) {
-    clearInterval(h.poll);
-    if (h.role === 'host' && h.code) api('DELETE', `?code=${h.code}&key=${h.key}`).catch(() => {});
-    try { if (h.pc) h.pc.close(); } catch {}
-  }
+  if (h) { clearInterval(h.hb); try { if (h.peer) h.peer.destroy(); } catch {} }
   stopEngine();
 }
 function busy(id, text) { const b = $(id), old = b.textContent; b.textContent = text; b.disabled = true; return () => { b.textContent = old; b.disabled = false; }; }
 
-// host: publish a connection offer under the room code and wait for a guest's answer
-async function hostOffer() {
-  const h = p2p;
-  try { if (h.pc) h.pc.close(); } catch {}
-  const pc = h.pc = new RTCPeerConnection(ICE);
-  const r = pc.createDataChannel('r'), u = pc.createDataChannel('u', { ordered: false, maxRetransmits: 0 });
-  const g = { room: null, side: -1, send: o => { const ch = o.t === 's' && u.readyState === 'open' ? u : r; if (ch.readyState === 'open') ch.send(JSON.stringify(o)); } };
-  let gone = false, dcTimer = 0;
-  const drop = () => { // guest left: free the seat and publish a fresh offer for the next friend
-    if (gone || p2p !== h || h.pc !== pc) return;
-    gone = true; if (engine) engine.leave(g); hostOffer().catch(() => {});
+// host: register the room code and accept one friend at a time
+function hostAccept(h, c) {
+  if (p2p !== h) return c.close();
+  if (c.label === 'u') { // fast lane for ball/paddle updates
+    if (h.guest && h.guest.id === c.peer) h.guest.u = c; else if (!h.guest) h.early = c; else c.close();
+    return;
+  }
+  if (h.guest) { // seat taken
+    c.on('open', () => { c.send(JSON.stringify({ t: 'err', m: 'That room is full' })); setTimeout(() => c.close(), 800); });
+    return;
+  }
+  const gu = h.guest = { id: c.peer, r: c, u: h.early && h.early.peer === c.peer ? h.early : null, last: performance.now() };
+  h.early = null;
+  const g = { room: null, side: -1, send: o => { const ch = o.t === 's' && gu.u && gu.u.open ? gu.u : gu.r; if (ch.open) ch.send(JSON.stringify(o)); } };
+  gu.drop = () => { // friend left: free the seat for the next one
+    if (h.guest !== gu) return;
+    h.guest = null; if (engine) engine.leave(g);
+    try { gu.r.close(); } catch {} try { if (gu.u) gu.u.close(); } catch {}
   };
-  r.onmessage = u.onmessage = e => {
-    let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (!engine || p2p !== h) return;
+  gu.data = d => {
+    let m; try { m = JSON.parse(d); } catch { return; }
+    if (!engine || p2p !== h || h.guest !== gu) return;
+    gu.last = performance.now();
     engine.onMessage(g, m);
-    if (m.t === 'leave') drop();
+    if (m.t === 'leave') gu.drop();
   };
-  r.onclose = drop;
-  pc.onconnectionstatechange = () => {
-    clearTimeout(dcTimer);
-    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') drop();
-    else if (pc.connectionState === 'disconnected') dcTimer = setTimeout(() => { if (pc.connectionState !== 'connected') drop(); }, 6000);
-  };
-  await pc.setLocalDescription(await pc.createOffer()); await iceDone(pc);
-  const res = await api('POST', '', { offer: pc.localDescription.sdp, code: h.code, key: h.key });
-  h.code = res.code; h.key = res.key;
-  clearInterval(h.poll);
-  h.poll = setInterval(async () => {
-    if (p2p !== h || h.pc !== pc || pc.remoteDescription) return;
-    try {
-      const a = await api('GET', `?code=${h.code}&key=${h.key}`);
-      if (a.answer && !pc.remoteDescription && pc.signalingState === 'have-local-offer') await pc.setRemoteDescription({ type: 'answer', sdp: a.answer });
-    } catch {}
-  }, 1500);
+  c.on('data', gu.data); c.on('close', gu.drop); c.on('error', gu.drop);
 }
 async function hostCreate(name) {
   const done = busy('create', 'Creating room…');
   p2pClose();
-  const h = p2p = { role: 'host', code: null, key: null, pc: null, poll: 0 };
+  const h = p2p = { role: 'host', code: null, peer: null, guest: null, hb: 0 };
   try {
+    let peer = null;
+    for (let i = 0; i < 6 && !peer; i++) {
+      const code = newCode();
+      try { peer = await openPeer(PID(code)); h.code = code; } catch (e) { if (e.type !== 'unavailable-id') throw e; }
+    }
+    if (!peer) throw new Error('Could not create a room — try again');
+    if (p2p !== h) { peer.destroy(); done(); return; }
+    h.peer = peer;
+    peer.on('connection', c => { if (c.label === 'u') c.on('data', d => { if (h.guest && h.guest.u === c) h.guest.data(d); }); hostAccept(h, c); });
+    peer.on('disconnected', () => { if (p2p === h && !peer.destroyed) setTimeout(() => { try { if (p2p === h && !peer.destroyed) peer.reconnect(); } catch {} }, 1500); });
+    h.hb = setInterval(() => { if (h.guest && performance.now() - h.guest.last > 8000) h.guest.drop(); }, 2000);
     startEngine();
-    await hostOffer();
-    if (p2p === h) engine.onMessage(hostConn, { t: 'create', name, code: h.code });
-  } catch (e) { if (p2p === h) { p2pClose(); $('err').textContent = e.message || 'Could not create a room'; } }
+    engine.onMessage(hostConn, { t: 'create', name, code: h.code });
+  } catch (e) { if (p2p === h) { p2pClose(); $('err').textContent = (e && !e.type && e.message) || 'Could not create a room — check your internet and try again'; } }
   done();
 }
 async function guestJoin(code, name) {
   const done = busy('join', '…');
   p2pClose();
-  const gst = p2p = { role: 'guest', pc: null, r: null, u: null };
+  const gst = p2p = { role: 'guest', peer: null, r: null, u: null, last: 0, hb: 0, why: '' };
   try {
-    const { offer } = await api('GET', '?code=' + code);
-    const pc = gst.pc = new RTCPeerConnection(ICE);
-    const opened = new Promise((res, rej) => {
-      pc.ondatachannel = e => {
-        const ch = e.channel;
-        ch.onmessage = ev => { if (p2p === gst) onMsg(JSON.parse(ev.data)); };
-        if (ch.label === 'u') { gst.u = ch; return; }
-        gst.r = ch; ch.onopen = res; ch.onclose = () => guestLost(gst);
-        if (ch.readyState === 'open') res();
-      };
-      setTimeout(() => rej(new Error("Couldn't reach your friend's device — one of the networks is blocking direct connections")), 20000);
-    });
-    await pc.setRemoteDescription({ type: 'offer', sdp: offer });
-    await pc.setLocalDescription(await pc.createAnswer()); await iceDone(pc);
-    await api('PUT', '?code=' + code, { answer: pc.localDescription.sdp });
+    const peer = await openPeer();
+    if (p2p !== gst) { peer.destroy(); done(); return; }
+    gst.peer = peer;
     $('err').textContent = 'Connecting to your friend…';
-    await opened;
-    if (p2p === gst) { $('err').textContent = ''; send({ t: 'join', code, name }); }
+    const data = d => {
+      if (p2p !== gst) return;
+      let m; try { m = JSON.parse(d); } catch { return; }
+      gst.last = performance.now();
+      if (m.t === 'err') gst.why = m.m;
+      onMsg(m);
+    };
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("Couldn't reach your friend's device — one of the networks is blocking direct connections")), 20000);
+      peer.on('error', e => { clearTimeout(t); rej(new Error(e.type === 'peer-unavailable' ? 'No room with that code' : 'Connection problem — try again')); });
+      const r = gst.r = peer.connect(PID(code), { label: 'r', reliable: true, serialization: 'raw' });
+      r.on('open', () => { clearTimeout(t); res(); });
+      r.on('data', data);
+      r.on('close', () => guestLost(gst));
+      const u = gst.u = peer.connect(PID(code), { label: 'u', serialization: 'raw' });
+      u.on('data', data);
+    });
+    if (p2p === gst) {
+      $('err').textContent = ''; gst.last = performance.now();
+      gst.hb = setInterval(() => { if (performance.now() - gst.last > 8000) guestLost(gst); }, 2000);
+      send({ t: 'join', code, name });
+    }
   } catch (e) { if (p2p === gst) { p2pClose(); $('err').textContent = e.message || 'Could not join'; } }
   done();
 }
 function guestLost(gst) {
   if (p2p !== gst) return;
   p2pClose(); me = -1; room = null; snap = null; lastPhase = ''; bubbles.length = 0;
-  $('err').textContent = 'The host left or the connection dropped'; ui();
+  $('err').textContent = gst.why || 'The host left or the connection dropped'; ui();
 }
 
 function onMsg(m) {
@@ -623,7 +632,7 @@ const isLocal = /^(localhost|127\.|\[::1\])/.test(location.hostname);
 const isPrivate = isLocal || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
 function shareURL() {
   let base = location.origin;
-  if (mode === 'p2p') return base + '/?room=' + room.code + (forceP2P ? '&p2p=1' : '');
+  if (mode === 'p2p') return base + location.pathname + '?room=' + room.code + (forceP2P ? '&p2p=1' : '');
   if (lan.public) base = lan.public;
   else if (isLocal && lan.ips[0]) base = 'http://' + lan.ips[0] + ':' + lan.port;
   return base + '/?room=' + room.code;
@@ -930,7 +939,7 @@ let lan = { ips: [], port: location.port || 80 };
 try { $('name').value = localStorage.getItem('rally-name') || ''; } catch {}
 const preset = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
 if (preset) { $('code').value = preset; $('lanTip').textContent = 'Room ' + preset + ' is ready — type your name and press Join.'; }
-fetch('/info').then(r => { if (!r.ok) throw 0; return r.json(); }).then(i => {
+fetch('info').then(r => { if (!r.ok) throw 0; return r.json(); }).then(i => {
   if (forceP2P) throw 0;
   lan = i; mode = 'ws'; connect();
   if (preset) return;

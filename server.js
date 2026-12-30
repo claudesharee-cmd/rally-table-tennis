@@ -22,8 +22,8 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({ ips: lanIPs(), port: PORT, public: PUBLIC_URL }));
   }
-  if (url === '/game.js') {
-    return fs.readFile(path.join(__dirname, 'game.js'), (err, data) => {
+  if (url === '/game.js' || url === '/peerjs.min.js') {
+    return fs.readFile(path.join(__dirname, url.slice(1)), (err, data) => {
       res.writeHead(err ? 500 : 200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(err ? '' : data);
     });
